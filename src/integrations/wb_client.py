@@ -19,6 +19,14 @@ class WBCabinet:
 
 
 @dataclass(frozen=True)
+class AcceptanceWarehouse:
+    """Склад WB для приёмки поставок (не склад продавца FBS)."""
+
+    external_id: str
+    name: str
+
+
+@dataclass(frozen=True)
 class DraftItem:
     barcode: str
     article: str
@@ -91,6 +99,10 @@ class WBClientProtocol(Protocol):
     async def submit_2fa_code(self, session_token: str, code: str) -> AuthChallenge: ...
 
     async def list_cabinets(self, session_token: str) -> list[WBCabinet]: ...
+
+    async def list_acceptance_warehouses(
+        self, session_token: str
+    ) -> list[AcceptanceWarehouse]: ...
 
     async def list_drafts(self, session_token: str, cabinet_external_id: str) -> list[SupplyDraft]: ...
 

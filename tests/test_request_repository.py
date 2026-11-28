@@ -43,20 +43,21 @@ class _FakePool:
 
 
 @pytest.mark.asyncio
-async def test_create_request_saves_selected_mode_and_json_dates():
+async def test_create_request_persists_warehouse_and_autobook_consent():
     pool = _FakePool()
     repository = RequestRepository(pool)
 
     result = await repository.create_request(
         telegram_id=12345,
         username="seller",
-        booking_mode="autobook",
-        warehouse_id="kazan",
+        warehouse_id="507",
+        warehouse_name="Казань",
         supply_type="box",
         date_mode="custom_dates",
         target_dates=["2026-12-01", "2026-12-03"],
         max_coefficient=4,
         protection_72h=True,
+        autobook_consent_version="autobook-v1",
     )
 
     assert result["id"] == 42
@@ -67,14 +68,19 @@ async def test_create_request_saves_selected_mode_and_json_dates():
     assert "mvp_requests" in request_query
     assert request_args == (
         9,
-        "autobook",
-        "kazan",
+        "507",
+        "Казань",
         "box",
         "custom_dates",
         '["2026-12-01", "2026-12-03"]',
         4,
         True,
+        "autobook-v1",
     )
+    assert "NOW()" in request_query
+    assert "wb_warehouse_id" in request_query
+    assert "wb_warehouse_name" in request_query
+    assert "autobook_consent_at" in request_query
 
 
 @pytest.mark.asyncio
@@ -86,6 +92,7 @@ async def test_list_requests_filters_by_telegram_user_and_limits_results():
 
     query, args = pool.connection.fetch_calls[0]
     assert "WHERE u.tg_id = $1" in query
+    assert "COALESCE(r.wb_warehouse_name, r.warehouse_id)" in query
     assert args == (12345, 10)
     assert results == [{"id": 42}]
 
@@ -112,6 +119,25 @@ async def test_cancel_request_returns_false_when_update_did_not_match():
     repository = RequestRepository(pool)
 
     assert await repository.cancel_request(telegram_id=12345, request_id=404) is False
+
+
+@pytest.mark.asyncio
+async def test_create_request_rejects_unverified_or_missing_warehouse_data():
+    repository = RequestRepository(_FakePool())
+
+    with pytest.raises(ValueError, match="verified WB acceptance warehouse"):
+        await repository.create_request(
+            telegram_id=12345,
+            username=None,
+            warehouse_id="",
+            warehouse_name="Казань",
+            supply_type="box",
+            date_mode="week",
+            target_dates=[],
+            max_coefficient=0,
+            protection_72h=True,
+            autobook_consent_version="autobook-v1",
+        )
 
 
 async def _execute_no_rows(query, *args):

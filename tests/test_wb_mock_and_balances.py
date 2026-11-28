@@ -15,6 +15,7 @@ from domain.balance_service import (
 )
 from integrations.mock_wb_client import MockWBClient
 from integrations.wb_client import (
+    AcceptanceWarehouse,
     AcceptanceSlot,
     CaptchaRequiredError,
     CooldownActiveError,
@@ -51,6 +52,17 @@ async def test_mock_auth_with_captcha_and_2fa():
     cabinets = await client.list_cabinets(ch4.session_token)
     assert len(cabinets) == 1
     assert cabinets[0].title == "ИП Тест"
+
+
+@pytest.mark.asyncio
+async def test_mock_lists_acceptance_warehouses_separately_from_cabinets():
+    warehouse = AcceptanceWarehouse(external_id="507", name="Казань")
+    client = MockWBClient(acceptance_warehouses=[warehouse])
+
+    listed = await client.list_acceptance_warehouses("tok_active_1")
+
+    assert listed == [warehouse]
+    assert listed[0].external_id == "507"
 
 
 @pytest.mark.asyncio

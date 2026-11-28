@@ -14,8 +14,6 @@ CREATE TABLE IF NOT EXISTS mvp_requests (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 
-
-    
 );
 
 CREATE INDEX IF NOT EXISTS idx_mvp_requests_user_created

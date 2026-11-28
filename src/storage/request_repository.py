@@ -12,14 +12,20 @@ class RequestRepository:
         *,
         telegram_id: int,
         username: str | None,
-        booking_mode: str,
         warehouse_id: str,
+        warehouse_name: str,
         supply_type: str,
         date_mode: str,
         target_dates: list[str],
         max_coefficient: int,
         protection_72h: bool,
+        autobook_consent_version: str,
     ) -> asyncpg.Record:
+        if not warehouse_id.strip() or not warehouse_name.strip():
+            raise ValueError("A verified WB acceptance warehouse ID and name are required")
+        if not autobook_consent_version.strip():
+            raise ValueError("Explicit autobooking consent version is required")
+
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 user_id = await conn.fetchval(
@@ -36,28 +42,36 @@ class RequestRepository:
                 return await conn.fetchrow(
                     """
                     INSERT INTO mvp_requests (
-                        user_id, booking_mode, warehouse_id, supply_type, date_mode,
-                        target_dates, max_coefficient, protection_72h
+                        user_id, booking_mode, warehouse_id, wb_warehouse_id,
+                        wb_warehouse_name, supply_type, date_mode, target_dates,
+                        max_coefficient, protection_72h, autobook_consent_at,
+                        autobook_consent_version
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-                    RETURNING id, booking_mode, warehouse_id, supply_type, date_mode,
-                              target_dates, max_coefficient, protection_72h, status, created_at
+                    VALUES ($1, 'autobook', $2, $2, $3, $4, $5, $6::jsonb,
+                            $7, $8, NOW(), $9)
+                    RETURNING id, booking_mode, warehouse_id, wb_warehouse_id,
+                              wb_warehouse_name, supply_type, date_mode, target_dates,
+                              max_coefficient, protection_72h, autobook_consent_at,
+                              autobook_consent_version, status, created_at
                     """,
                     user_id,
-                    booking_mode,
                     warehouse_id,
+                    warehouse_name,
                     supply_type,
                     date_mode,
                     json.dumps(target_dates),
                     max_coefficient,
                     protection_72h,
+                    autobook_consent_version,
                 )
 
     async def list_requests(self, telegram_id: int, limit: int = 20) -> list[asyncpg.Record]:
         async with self._pool.acquire() as conn:
             return await conn.fetch(
                 """
-                SELECT r.id, r.booking_mode, r.warehouse_id, r.supply_type,
+                SELECT r.id, r.booking_mode, r.warehouse_id,
+                       COALESCE(r.wb_warehouse_name, r.warehouse_id) AS warehouse_name,
+                       r.supply_type,
                        r.date_mode, r.max_coefficient, r.status, r.created_at
                 FROM mvp_requests AS r
                 JOIN users AS u ON u.id = r.user_id

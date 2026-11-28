@@ -15,6 +15,7 @@ def test_settings_load_required_environment_variables(monkeypatch):
 
 
 def test_settings_report_missing_environment_variables(monkeypatch):
+    monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.with_name("missing-test-env"))
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
 

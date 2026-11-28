@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from integrations.wb_client import (
+    AcceptanceWarehouse,
     AcceptanceSlot,
     AuthChallenge,
     BookedSupplyResult,
@@ -19,6 +20,7 @@ from integrations.wb_client import (
 class MockWBClient:
     valid_tokens: set[str] = field(default_factory=lambda: {"tok_active_1"})
     cabinets_by_token: dict[str, list[WBCabinet]] = field(default_factory=dict)
+    acceptance_warehouses: list[AcceptanceWarehouse] = field(default_factory=list)
     drafts_by_cabinet: dict[str, list[SupplyDraft]] = field(default_factory=dict)
     slots: list[AcceptanceSlot] = field(default_factory=list)
 
@@ -86,6 +88,12 @@ class MockWBClient:
     async def list_cabinets(self, session_token: str) -> list[WBCabinet]:
         self._ensure_token(session_token)
         return list(self.cabinets_by_token.get(session_token, []))
+
+    async def list_acceptance_warehouses(
+        self, session_token: str
+    ) -> list[AcceptanceWarehouse]:
+        self._ensure_token(session_token)
+        return list(self.acceptance_warehouses)
 
     async def list_drafts(self, session_token: str, cabinet_external_id: str) -> list[SupplyDraft]:
         self._ensure_token(session_token)
