@@ -22,7 +22,7 @@ class _FakeConnection:
 
     async def fetchrow(self, query, *args):
         self.fetchrow_calls.append((query, args))
-        return {"id": 42, "status": "pending_integration"}
+        return {"id": 42, "status": "pending_integration", "warehouse_name": "Казань"}
 
     async def fetch(self, query, *args):
         self.fetch_calls.append((query, args))
@@ -30,7 +30,7 @@ class _FakeConnection:
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
-        return "UPDATE 1"
+        return "DELETE 1" if query.lstrip().startswith("DELETE") else "UPDATE 1"
 
 
 class _FakePool:
@@ -140,5 +140,45 @@ async def test_create_request_rejects_unverified_or_missing_warehouse_data():
         )
 
 
+@pytest.mark.asyncio
+async def test_get_deletable_request_is_scoped_to_owner_and_excludes_active():
+    pool = _FakePool()
+    repository = RequestRepository(pool)
+
+    result = await repository.get_deletable_request(telegram_id=12345, request_id=42)
+
+    query, args = pool.connection.fetchrow_calls[0]
+    assert "u.tg_id = $1" in query
+    assert "r.id = $2" in query
+    assert "r.status <> 'active'" in query
+    assert args == (12345, 42)
+    assert result["status"] == "pending_integration"
+
+
+@pytest.mark.asyncio
+async def test_delete_request_is_scoped_to_owner_and_excludes_active():
+    pool = _FakePool()
+    repository = RequestRepository(pool)
+
+    deleted = await repository.delete_request(telegram_id=12345, request_id=42)
+
+    query, args = pool.connection.execute_calls[0]
+    assert query.lstrip().startswith("DELETE FROM mvp_requests")
+    assert "u.tg_id = $1" in query
+    assert "r.id = $2" in query
+    assert "r.status <> 'active'" in query
+    assert args == (12345, 42)
+    assert deleted is True
+
+
+@pytest.mark.asyncio
+async def test_delete_request_returns_false_when_no_owned_request_matches():
+    pool = _FakePool()
+    pool.connection.execute = _execute_no_rows
+    repository = RequestRepository(pool)
+
+    assert await repository.delete_request(telegram_id=999, request_id=42) is False
+
+
 async def _execute_no_rows(query, *args):
-    return "UPDATE 0"
+    return "DELETE 0" if query.lstrip().startswith("DELETE") else "UPDATE 0"

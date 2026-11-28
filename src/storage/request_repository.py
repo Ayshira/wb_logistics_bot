@@ -97,3 +97,35 @@ class RequestRepository:
                 request_id,
             )
         return result == "UPDATE 1"
+
+    async def get_deletable_request(
+        self, telegram_id: int, request_id: int
+    ) -> asyncpg.Record | None:
+        async with self._pool.acquire() as conn:
+            return await conn.fetchrow(
+                """
+                SELECT r.id, r.status,
+                       COALESCE(r.wb_warehouse_name, r.warehouse_id) AS warehouse_name
+                FROM mvp_requests AS r
+                JOIN users AS u ON u.id = r.user_id
+                WHERE u.tg_id = $1 AND r.id = $2 AND r.status <> 'active'
+                """,
+                telegram_id,
+                request_id,
+            )
+
+    async def delete_request(self, telegram_id: int, request_id: int) -> bool:
+        """Permanently delete an owned, non-active request after user confirmation."""
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                DELETE FROM mvp_requests AS r
+                USING users AS u
+                WHERE r.user_id = u.id AND u.tg_id = $1 AND r.id = $2
+                  AND r.status <> 'active'
+                RETURNING r.id
+                """,
+                telegram_id,
+                request_id,
+            )
+        return result.startswith("DELETE ") and result != "DELETE 0"

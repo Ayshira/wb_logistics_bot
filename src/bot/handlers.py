@@ -4,6 +4,9 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
@@ -79,7 +82,7 @@ async def start(message: Message) -> None:
         "заявок временно недоступно.\n\n"
         "Когда интеграция будет готова, вы сможете выбрать склад из официального списка WB, "
         "задать даты и лимит коэффициента, проверить сводку и отдельно разрешить автобронь.\n\n"
-        "Используйте кнопки меню или команды /new, /requests, /help и /stop.",
+        "Используйте кнопки меню или команды /new, /requests, /delete ID, /help и /stop.",
         reply_markup=_main_menu(),
     )
 
@@ -142,14 +145,94 @@ async def list_requests(message: Message, repo: RequestRepository) -> None:
         return
     requests = await repo.list_requests(message.from_user.id)
     if not requests:
-        await message.answer("У вас пока нет сохранённых заявок. Создать: /new")
+        await message.answer(
+            "У вас пока нет сохранённых заявок. Создать: /new",
+            reply_markup=_main_menu(),
+        )
         return
     lines = ["Ваши заявки:"]
     for item in requests:
         warehouse = item["warehouse_name"] or "склад не указан"
         mode = "архивный поиск" if item["booking_mode"] == "search" else "автобронь"
         lines.append(f"№{item['id']} · {mode} · {warehouse} · статус: {item['status']}")
-    await message.answer("\n".join(lines))
+    lines.append("Удалить неактивную заявку: /delete ID (бот попросит подтверждение).")
+    await message.answer("\n".join(lines), reply_markup=_main_menu())
+
+
+@router.message(Command("delete"))
+async def ask_delete_request(message: Message, repo: RequestRepository) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Укажите номер заявки: /delete ID")
+        return
+    if message.from_user is None:
+        return
+
+    request_id = int(parts[1])
+    request = await repo.get_deletable_request(message.from_user.id, request_id)
+    if request is None:
+        await message.answer(
+            "Неактивная заявка с таким номером не найдена. "
+            "Если заявка активна, сначала отмените её командой /cancel ID."
+        )
+        return
+
+    warehouse = request["warehouse_name"] or "склад не указан"
+    await message.answer(
+        f"Удалить заявку №{request_id}?\n"
+        f"Склад: {warehouse}\n"
+        f"Статус: {request['status']}\n\n"
+        "Удаление необратимо: запись исчезнет из списка и базы. Продолжить?",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="Удалить окончательно",
+                        callback_data=f"request-delete:confirm:{request_id}",
+                    ),
+                    InlineKeyboardButton(
+                        text="Оставить",
+                        callback_data=f"request-delete:cancel:{request_id}",
+                    ),
+                ]
+            ]
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("request-delete:"))
+async def handle_delete_confirmation(
+    callback: CallbackQuery,
+    repo: RequestRepository,
+) -> None:
+    if not callback.data or callback.from_user is None:
+        await callback.answer("Не удалось проверить запрос.", show_alert=True)
+        return
+
+    _, action, request_id_text = callback.data.split(":", maxsplit=2)
+    if not request_id_text.isdigit():
+        await callback.answer("Некорректный номер заявки.", show_alert=True)
+        return
+    request_id = int(request_id_text)
+
+    if action == "cancel":
+        if callback.message and hasattr(callback.message, "edit_text"):
+            await callback.message.edit_text("Удаление отменено. Заявка сохранена.")
+        await callback.answer("Заявка оставлена")
+        return
+
+    if action != "confirm":
+        await callback.answer("Неизвестное действие.", show_alert=True)
+        return
+
+    deleted = await repo.delete_request(callback.from_user.id, request_id)
+    if callback.message and hasattr(callback.message, "edit_text"):
+        await callback.message.edit_text(
+            f"Заявка №{request_id} удалена окончательно."
+            if deleted
+            else "Заявка не удалена: она уже активна, удалена или вам не принадлежит."
+        )
+    await callback.answer("Удалена" if deleted else "Удаление не выполнено")
 
 
 @router.message(Command("cancel"))
