@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -82,6 +82,21 @@ def test_custom_dates_filtering_and_empty():
     assert result == [date(2026, 12, 10)]
     with pytest.raises(InvalidDateSelectionError):
         allowed_dates(DateMode.CUSTOM_DATES, TODAY, True, [])
+
+
+@pytest.mark.parametrize("mode", list(DateMode))
+def test_date_mode_accepts_database_string(mode):
+    dates = ["2026-12-01", "2026-12-02"]
+    assert expand_candidate_dates(mode.value, TODAY, dates) == expand_candidate_dates(
+        mode, TODAY, dates
+    )
+
+
+def test_unknown_mode_and_datetime_rejected():
+    with pytest.raises(InvalidDateSelectionError):
+        expand_candidate_dates("unknown", TODAY)
+    with pytest.raises(InvalidDateSelectionError):
+        expand_candidate_dates(DateMode.CUSTOM_DATES, TODAY, [datetime(2026, 12, 1)])
 
 
 def test_coefficient_limit_inclusive_and_negative_rejected():

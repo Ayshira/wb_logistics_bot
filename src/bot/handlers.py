@@ -1,8 +1,11 @@
 from datetime import date
+import logging
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -14,11 +17,18 @@ from aiogram.types import (
 )
 
 from domain.slot_matcher import DateMode, InvalidDateSelectionError, allowed_dates
+from domain.wb_token_service import WBTokenService
 from storage.request_repository import RequestRepository
 
 router = Router()
+logger = logging.getLogger(__name__)
 
-MAIN_MENU = ["➕ Создать автобронь", "📋 Мои заявки", "🔐 Безопасность и помощь"]
+MAIN_MENU = [
+    "🔑 Подключить WB API",
+    "➕ Создать автобронь",
+    "📋 Мои заявки",
+    "🔐 Безопасность и помощь",
+]
 SUPPLY_OPTIONS = {"Короб": "box", "Монопаллета": "monopallet", "Суперсейф": "supersafe"}
 DATE_OPTIONS = {
     "Неделя": "week",
@@ -26,6 +36,10 @@ DATE_OPTIONS = {
     "Период дат": "custom_period",
     "Конкретные даты": "custom_dates",
 }
+
+
+class WBTokenStates(StatesGroup):
+    waiting_for_token = State()
 
 
 def _main_menu() -> ReplyKeyboardMarkup:
@@ -77,12 +91,12 @@ async def start(message: Message) -> None:
     await message.answer(
         "Здравствуйте! Этот бот предназначен для автобронирования поставки Wildberries "
         "по заданным вами ограничениям.\n\n"
-        "Сейчас подключение к API WB ещё не настроено. Бот не получает данные кабинета, "
-        "не создаёт брони и не просит пароль от Wildberries. Поэтому создание новых "
-        "заявок временно недоступно.\n\n"
-        "Когда интеграция будет готова, вы сможете выбрать склад из официального списка WB, "
-        "задать даты и лимит коэффициента, проверить сводку и отдельно разрешить автобронь.\n\n"
-        "Используйте кнопки меню или команды /new, /requests, /delete ID, /help и /stop.",
+        "Подключение к WB API доступно по токену: нажмите «🔑 Подключить WB API» или отправьте /connect_wb. "
+        "Бот не просит пароль или SMS-код. Сейчас получение данных кабинета возможно только после проверки "
+        "токена; бронирование пока не подключено.\n\n"
+        "Поиск слотов и бронирование в приложении пока не реализованы.\n\n"
+        "Используйте кнопки меню или команды /connect_wb, /wb_status, /disconnect_wb, "
+        "/new, /requests, /delete ID и /help.",
         reply_markup=_main_menu(),
     )
 
@@ -92,13 +106,13 @@ async def help_info(message: Message) -> None:
     await message.answer(
         "Безопасность и работа сервиса\n\n"
         "• Бот никогда не запрашивает пароль от аккаунта Wildberries.\n"
-        "• Подключение будет выполняться через официальный механизм WB либо API-токен "
-        "с минимально необходимыми правами — после проверки документации.\n"
-        "• Сейчас бот не принимает и не хранит API-токены WB. До включения подключения "
-        "нужно реализовать шифрование, маскировку токена и его удаление при отключении.\n"
+        "• Подключение WB выполняется API-токеном с минимально необходимой категорией доступа.\n"
+        "• Если вы отправите токен боту, он постарается сразу удалить сообщение. Это не гарантирует "
+        "удаление из уведомлений/истории Telegram; для максимальной безопасности токен можно отозвать в кабинете WB.\n"
+        "• Токен проверяется для сервиса поставок и хранится в базе только в зашифрованном виде.\n"
         "• Перед созданием заявки будут показаны её параметры, а разрешение на автобронь "
         "запрашивается отдельным действием.\n"
-        "• Сейчас интеграция WB не подключена, заявка не создаётся и бронирование не выполняется.",
+        "• Создание заявок, получение слотов и бронирование пока недоступны; подключение проверяет только /ping сервиса поставок.",
         reply_markup=_main_menu(),
     )
 
@@ -126,6 +140,125 @@ async def new_request_from_menu(message: Message, state: FSMContext) -> None:
 @router.message(F.text == "🔐 Безопасность и помощь")
 async def help_from_menu(message: Message) -> None:
     await help_info(message)
+
+
+@router.message(Command("connect_wb"))
+@router.message(F.text == "🔑 Подключить WB API")
+async def connect_wb_start(message: Message, state: FSMContext) -> None:
+    if message.from_user is None:
+        return
+    if message.chat.type != "private":
+        await message.answer("Подключение WB разрешено только в личном чате с ботом.")
+        return
+    await state.clear()
+    await state.set_state(WBTokenStates.waiting_for_token)
+    await message.answer(
+        "Создайте в кабинете WB API-токен с категорией «Поставки» и минимально нужными правами.\n\n"
+        "Отправка токена в Telegram менее безопасна: даже при удалении сообщения копия может остаться "
+        "в уведомлениях или истории клиента. Бот попробует удалить ваше сообщение сразу. "
+        "Не отправляйте токен в групповой чат.\n\n"
+        "Отправьте токен одним сообщением. Для отмены: /cancel_wb."
+    )
+
+
+@router.message(WBTokenStates.waiting_for_token, F.text, ~F.text.startswith("/"))
+async def connect_wb_token(
+    message: Message,
+    state: FSMContext,
+    wb_token_service: WBTokenService,
+) -> None:
+    if message.from_user is None:
+        return
+    if message.chat.type != "private":
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            logger.warning("Could not remove sensitive input sent outside private chat")
+        await state.clear()
+        await message.answer("Для защиты токена подключение допускается только в личном чате с ботом.")
+        return
+
+    # Никогда не проверяем и не сохраняем токен, если не удалось удалить исходное сообщение.
+    try:
+        await message.delete()
+    except TelegramAPIError:
+        await state.clear()
+        await message.answer(
+            "Не удалось удалить сообщение с токеном, поэтому бот не использовал и не сохранил его. "
+            "Удалите сообщение вручную и повторите подключение. Если токен успел попасть в уведомления, "
+            "отзовите его в кабинете WB."
+        )
+        return
+
+    token = (message.text or "").strip()
+    if not token:
+        await state.clear()
+        await message.answer("Пустое сообщение удалено. Начните заново: /connect_wb")
+        return
+
+    await state.clear()
+    try:
+        result = await wb_token_service.connect(
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            token=token,
+        )
+    except Exception as exc:
+        # Секрет или исключение провайдера намеренно не пишутся в лог/ответ.
+        logger.warning("WB token connection failed (%s)", type(exc).__name__)
+        await message.answer("Не удалось выполнить проверку WB API. Попробуйте позже.")
+        return
+    finally:
+        token = ""
+
+    if result.check.valid:
+        await message.answer(
+            f"WB API подключён для сервиса поставок. Сохранённый токен оканчивается на ••••{result.token_suffix}.\n"
+            "Проверка /ping подтверждает только токен и доступ к сервису, но не доступ ко всем методам "
+            "поставок и не выполняет бронирование.\n\nОтключить: /disconnect_wb"
+        )
+        return
+
+    reason = {
+        "invalid_format": "Формат токена не похож на JWT.",
+        "unauthorized": "WB отклонил токен. Проверьте, что он не отозван и скопирован полностью.",
+        "forbidden": "У токена нет разрешения для сервиса поставок.",
+        "rate_limited": "WB ограничил частоту запросов. Подождите перед повторной попыткой.",
+        "unavailable": "Сервис WB временно недоступен или истёк тайм-аут.",
+    }.get(result.check.reason, "WB не подтвердил токен для сервиса поставок.")
+    await message.answer(f"Токен не сохранён. {reason}\nСоздать новый токен можно в кабинете WB.")
+
+
+@router.message(Command("cancel_wb"))
+async def cancel_wb_connect(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer("Подключение WB отменено.", reply_markup=_main_menu())
+
+
+@router.message(Command("disconnect_wb"))
+async def disconnect_wb(message: Message, wb_token_service: WBTokenService) -> None:
+    if message.from_user is None or message.chat.type != "private":
+        return
+    deleted = await wb_token_service.disconnect(message.from_user.id)
+    if deleted:
+        await message.answer(
+            "Локальная копия WB API-токена удалена. Для полного отключения отзовите токен "
+            "в кабинете WB; это действие бот выполнить не может.",
+            reply_markup=_main_menu(),
+        )
+    else:
+        await message.answer("У вас нет подключённого WB API-токена.", reply_markup=_main_menu())
+
+
+@router.message(Command("wb_status"))
+async def wb_connection_status(message: Message, wb_token_service: WBTokenService) -> None:
+    if message.from_user is None or message.chat.type != "private":
+        return
+    suffix = await wb_token_service.get_token_suffix(message.from_user.id)
+    if suffix is None:
+        await message.answer("WB API не подключён. Нажмите «🔑 Подключить WB API».")
+    else:
+        await message.answer(f"Зашифрованный токен сохранён (оканчивается на ••••{suffix}).")
 
 
 @router.message(F.text == "📋 Мои заявки")

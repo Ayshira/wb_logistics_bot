@@ -7,6 +7,65 @@ class RequestRepository:
     def __init__(self, pool: asyncpg.Pool):
         self._pool = pool
 
+    async def save_wb_api_token(
+        self,
+        *,
+        telegram_id: int,
+        username: str | None,
+        encrypted_token: bytes,
+        token_suffix: str,
+    ) -> None:
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                user_id = await conn.fetchval(
+                    """
+                    INSERT INTO users (tg_id, username)
+                    VALUES ($1, $2)
+                    ON CONFLICT (tg_id) DO UPDATE
+                    SET username = EXCLUDED.username, updated_at = NOW()
+                    RETURNING id
+                    """,
+                    telegram_id,
+                    username,
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO wb_api_credentials (user_id, encrypted_token, token_suffix)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        encrypted_token = EXCLUDED.encrypted_token,
+                        token_suffix = EXCLUDED.token_suffix,
+                        updated_at = NOW()
+                    """,
+                    user_id,
+                    encrypted_token,
+                    token_suffix,
+                )
+
+    async def get_wb_api_credential(self, telegram_id: int) -> asyncpg.Record | None:
+        async with self._pool.acquire() as conn:
+            return await conn.fetchrow(
+                """
+                SELECT c.encrypted_token, c.token_suffix
+                FROM wb_api_credentials AS c
+                JOIN users AS u ON u.id = c.user_id
+                WHERE u.tg_id = $1
+                """,
+                telegram_id,
+            )
+
+    async def delete_wb_api_token(self, telegram_id: int) -> bool:
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                DELETE FROM wb_api_credentials AS c
+                USING users AS u
+                WHERE c.user_id = u.id AND u.tg_id = $1
+                """,
+                telegram_id,
+            )
+        return result == "DELETE 1"
+
     async def create_request(
         self,
         *,

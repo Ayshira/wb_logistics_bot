@@ -98,6 +98,46 @@ async def test_list_requests_filters_by_telegram_user_and_limits_results():
 
 
 @pytest.mark.asyncio
+async def test_save_wb_token_upserts_credential_scoped_to_telegram_user():
+    pool = _FakePool()
+    repository = RequestRepository(pool)
+    await repository.save_wb_api_token(
+        telegram_id=12345,
+        username="seller",
+        encrypted_token=b"ciphertext",
+        token_suffix="1234",
+    )
+    user_query, user_args = pool.connection.fetchval_calls[0]
+    credential_query, credential_args = pool.connection.execute_calls[0]
+    assert "users (tg_id, username)" in user_query
+    assert "ON CONFLICT (tg_id)" in user_query
+    assert "ON CONFLICT (user_id) DO UPDATE" in credential_query
+    assert credential_args == (9, b"ciphertext", "1234")
+
+
+@pytest.mark.asyncio
+async def test_get_wb_token_is_scoped_to_telegram_user():
+    pool = _FakePool()
+    repository = RequestRepository(pool)
+    await repository.get_wb_api_credential(12345)
+    query, args = pool.connection.fetchrow_calls[0]
+    assert "JOIN users AS u" in query
+    assert "WHERE u.tg_id = $1" in query
+    assert args == (12345,)
+
+
+@pytest.mark.asyncio
+async def test_delete_wb_token_is_scoped_to_telegram_user():
+    pool = _FakePool()
+    repository = RequestRepository(pool)
+    assert await repository.delete_wb_api_token(12345)
+    query, args = pool.connection.execute_calls[0]
+    assert "DELETE FROM wb_api_credentials" in query
+    assert "u.tg_id = $1" in query
+    assert args == (12345,)
+
+
+@pytest.mark.asyncio
 async def test_cancel_request_is_scoped_to_owner_and_pending_status():
     pool = _FakePool()
     repository = RequestRepository(pool)

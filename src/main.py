@@ -13,6 +13,9 @@ if str(SRC) not in sys.path:
 
 from bot.handlers import router
 from config import Settings
+from domain.token_security import TokenCipher
+from domain.wb_token_service import WBTokenService
+from integrations.wb_api_client import WBApiClient
 from storage.request_repository import RequestRepository
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,7 +55,13 @@ async def main() -> None:
         bot = Bot(token=settings.telegram_bot_token)
         dispatcher = Dispatcher(storage=MemoryStorage())
         dispatcher.include_router(router)
-        dispatcher["repo"] = RequestRepository(pool)
+        repository = RequestRepository(pool)
+        dispatcher["repo"] = repository
+        dispatcher["wb_token_service"] = WBTokenService(
+            repository,
+            TokenCipher(settings.wb_token_encryption_key),
+            WBApiClient(),
+        )
         await _apply_migrations(pool)
         await dispatcher.start_polling(bot)
     finally:

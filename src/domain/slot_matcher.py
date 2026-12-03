@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import Enum
 
 from integrations.wb_client import AcceptanceSlot
@@ -81,6 +81,8 @@ def earliest_allowed_date(today: date, protection_72h: bool) -> date:
 
 
 def _parse_date(value: date | str) -> date:
+    if isinstance(value, datetime):
+        raise InvalidDateSelectionError("Expected a calendar date, not a datetime")
     if isinstance(value, date):
         return value
     try:
@@ -97,7 +99,7 @@ def _validate_coefficient(max_coefficient: int) -> None:
 
 
 def expand_candidate_dates(
-    date_mode: DateMode,
+    date_mode: DateMode | str,
     today: date,
     target_dates: Sequence[date | str] = (),
 ) -> list[date]:
@@ -107,6 +109,11 @@ def expand_candidate_dates(
     custom_period — target_dates=[начало, конец] включительно,
     custom_dates — конкретные даты из target_dates.
     """
+    try:
+        date_mode = DateMode(date_mode)
+    except (ValueError, TypeError) as exc:
+        raise InvalidDateSelectionError(f"Unknown date mode: {date_mode!r}") from exc
+
     if date_mode is DateMode.WEEK:
         return [today + timedelta(days=i) for i in range(WEEK_DAYS)]
     if date_mode is DateMode.MONTH:
@@ -130,7 +137,7 @@ def expand_candidate_dates(
 
 
 def allowed_dates(
-    date_mode: DateMode,
+    date_mode: DateMode | str,
     today: date,
     protection_72h: bool,
     target_dates: Sequence[date | str] = (),
@@ -155,7 +162,7 @@ def split_custom_dates_into_requests(target_dates: Iterable[date | str]) -> list
 class SlotCriteria:
     warehouse_id: str
     supply_type: str
-    date_mode: DateMode
+    date_mode: DateMode | str
     max_coefficient: int
     protection_72h: bool = True
     target_dates: tuple[date | str, ...] = ()
